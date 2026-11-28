@@ -150,7 +150,12 @@ class ConversationStore(Protocol):
 class RedisConversationStore:
     """Store only TTL-bound conversation state under a hashed identity key."""
 
-    def __init__(self, client: redis.Redis, *, ttl_seconds: int = 1_200) -> None:
+    def __init__(
+        self,
+        client: redis.Redis | redis.RedisCluster,
+        *,
+        ttl_seconds: int = 1_200,
+    ) -> None:
         self._client = client
         self._ttl_seconds = ttl_seconds
 

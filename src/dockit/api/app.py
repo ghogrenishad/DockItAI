@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import boto3  # type: ignore[import-untyped]
 import redis
+from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -46,22 +49,21 @@ from dockit.services.workflows import OperationalWorkflow
 def _conversation_orchestrator(settings: Settings) -> ConversationOrchestrator | None:
     """Create the chat boundary only when both durable state and inference are configured."""
 
-    if not settings.redis_url or not settings.redis_token:
+    redis_password = _redis_password(settings)
+    if not settings.redis_url or redis_password is None:
         return None
     if not settings.redis_url.startswith(("redis://", "rediss://")):
         return None
 
     store = RedisConversationStore(
-        redis.Redis.from_url(
+        redis.RedisCluster.from_url(
             settings.redis_url,
-            password=settings.redis_token.get_secret_value(),
+            password=redis_password,
             decode_responses=True,
         ),
         ttl_seconds=settings.conversation_ttl_seconds,
     )
     if settings.agentcore_runtime_arn and settings.aws_region:
-        import boto3  # type: ignore[import-untyped]
-
         model: ChatModel = AgentCoreChatModel(
             boto3.client("bedrock-agentcore", region_name=settings.aws_region),
             harness_arn=settings.agentcore_runtime_arn,
@@ -74,6 +76,33 @@ def _conversation_orchestrator(settings: Settings) -> ConversationOrchestrator |
     else:
         return None
     return ConversationOrchestrator(store, model)
+
+
+def _redis_password(settings: Settings) -> str | None:
+    """Resolve the Redis password without persisting a Secrets Manager value in settings."""
+
+    if settings.redis_token is not None:
+        return settings.redis_token.get_secret_value()
+    if not settings.redis_secret_arn or not settings.aws_region:
+        return None
+    try:
+        response = boto3.client("secretsmanager", region_name=settings.aws_region).get_secret_value(
+            SecretId=settings.redis_secret_arn
+        )
+        secret_string = response.get("SecretString")
+        if not isinstance(secret_string, str):
+            raise ValueError("Redis secret has no string value")
+        payload = json.loads(secret_string)
+        password = payload.get("password") if isinstance(payload, dict) else None
+        if not isinstance(password, str) or not password:
+            raise ValueError("Redis secret has no password")
+        return password
+    except (BotoCoreError, ClientError, TypeError, ValueError) as error:
+        logging.getLogger("dockit.application").warning(
+            "redis_secret_unavailable",
+            extra={"error_type": type(error).__name__},
+        )
+        return None
 
 
 @asynccontextmanager

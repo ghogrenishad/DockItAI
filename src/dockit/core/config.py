@@ -61,6 +61,10 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("DOCKIT_REDIS_TOKEN", "UPSTASH_REDIS_REST_TOKEN"),
     )
+    redis_secret_arn: str | None = Field(
+        default=None,
+        validation_alias="DOCKIT_REDIS_SECRET_ARN",
+    )
     conversation_ttl_seconds: PositiveInt = Field(
         default=1_200,
         validation_alias="DOCKIT_CONVERSATION_TTL_SECONDS",
