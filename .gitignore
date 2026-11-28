@@ -8,6 +8,7 @@ __pycache__/
 .coverage
 htmlcov/
 .env
+.elasticache/
 *.db-shm
 *.db-wal
 data/*.db

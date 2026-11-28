@@ -44,6 +44,50 @@ inbound ports.
   restore a snapshot to a new volume or instance, validate `/healthz` and
   `/readyz`, and confirm the intended pilot data is present.
 
+## Observability and audit
+
+- The CloudWatch agent runs on the pilot host. It publishes memory, root-disk,
+  and swap utilisation every minute in the `DockIt/Pilot` metric namespace.
+- It forwards only `dockit-api.service` and `dockit-ui.service` journal entries
+  at `info` severity or above to the `/dockit/pilot/systemd` log group. The log
+  group has a seven-day retention period; it does not collect unrelated host
+  logs.
+- The `DockItPilot` CloudWatch dashboard shows EC2 CPU plus the collected
+  memory, root-disk, and swap metrics. It is an inspection aid, not an alerting
+  mechanism.
+- The EC2 role has a dedicated least-privilege policy that can read only the
+  agent configuration parameter and publish the pilot metrics and log stream.
+  The host does not hold static AWS credentials.
+- No CloudWatch alarm actions or SNS notification subscriptions are configured
+  yet, by pilot decision. Create them only after an alert destination and
+  thresholds are selected.
+- The multi-Region `dockit-pilot-audit` CloudTrail records read/write management
+  events, includes global-service events, and validates delivered log files. It
+  deliberately does not record billable data events for this small pilot.
+- Its dedicated S3 destination blocks public access, enforces bucket-owner
+  ownership and SSE-S3 encryption, and expires CloudTrail objects after 30
+  days. It is not an application-data backup.
+
+## Conversation services
+
+- Driver conversation state runs on a private, TLS-encrypted ElastiCache
+  Serverless Valkey cache. Its security group accepts only the application
+  instance's security group on the cache ports; it has a one-GB storage limit,
+  an ECPU limit, no snapshots, and no public endpoint.
+- The application uses a dedicated Valkey RBAC user restricted to the hashed
+  `dockit:conversation:*` key prefix. Its password is stored only in Secrets
+  Manager and read through the EC2 instance role at application startup.
+- AgentCore Harness provides model inference through a SigV4-only service
+  boundary. The Harness has no tools or managed memory, uses a supported
+  India-region text model through a tagged application inference profile, and
+  enforces one iteration, 512 output tokens, and a 30-second timeout.
+- The EC2 role can read only the Redis secret and invoke the named Harness and
+  its managed runtime. It has no broad Bedrock or Secrets Manager permissions.
+- Before enabling these services in the API, deploy the cluster-aware Redis and
+  Secrets Manager wiring, then complete an authenticated `/api/v1/chat` smoke
+  test. Do not place a Redis password, cache endpoint, secret ARN, or Harness
+  ARN in this runbook or source-controlled configuration.
+
 ## EC2 host preparation
 
 1. Launch Amazon Linux 2023 x86_64 in the intended AWS Region.
@@ -222,6 +266,9 @@ Username for administrative CLI diagnostics to avoid alias ambiguity.
    verify that each driver sees only their assigned shipments.
 2. Exercise API error/retry behavior, including a deliberately expired access
    token and a request for a shipment the signed-in driver does not own.
-3. Before a broader release, add telemetry, backups, restore testing, alerting,
-   retention policy, a deployment rollback procedure, and approved secret
-   management as required by Step 9.
+3. Deploy and verify the authenticated AgentCore/Valkey chat boundary, including
+   its safe Redis and inference degradation behaviour.
+4. Select a notification destination and alert thresholds before enabling
+   CloudWatch/SNS alert actions.
+5. Run and document an EBS restore drill, then add a tested deployment rollback
+   procedure and approved secret management before a broader release.
