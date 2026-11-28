@@ -208,6 +208,8 @@ SSM tunnel:
    idempotency key. The first response created one replacement appointment with
    `idempotent_replay: false`; the repeat returned that same appointment with
    `idempotent_replay: true`.
+7. Report one controlled delay through the Streamlit UI and verify the API
+   returns the driver's updated declared ETA.
 
 For administrator-created Cognito users, reset or set a permanent password
 before direct `USER_PASSWORD_AUTH` testing. If the user pool uses email as a
@@ -218,9 +220,8 @@ Username for administrative CLI diagnostics to avoid alias ambiguity.
 
 1. Repeat the authenticated pilot test for the second approved driver and
    verify that each driver sees only their assigned shipments.
-2. Deploy the Streamlit delay-report control and verify a driver can record an
-   ETA change through the API.
-3. Exercise API error/retry behavior.
-4. Before a broader release, add telemetry, backups, restore testing, alerting,
+2. Exercise API error/retry behavior, including a deliberately expired access
+   token and a request for a shipment the signed-in driver does not own.
+3. Before a broader release, add telemetry, backups, restore testing, alerting,
    retention policy, a deployment rollback procedure, and approved secret
    management as required by Step 9.
