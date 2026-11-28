@@ -158,14 +158,9 @@ need an inbound security-group rule.
 
 ## Pilot identity checkpoint
 
-The current Streamlit UI accepts a manually supplied Cognito access token. A
-real stakeholder pilot therefore needs all of the following before protected
-API journeys can work:
-
-The Cognito Lite User Pool and public pilot app client have been created in the
-deployment Region. Their identifiers are deployment configuration and are kept
-outside this runbook. Cognito group membership, pilot-user creation, driver
-enrollment, and application configuration remain pending.
+The current Streamlit UI accepts a manually supplied Cognito access token. The
+following pilot prerequisites are complete for two approved drivers. Cognito
+identifiers remain deployment configuration and are kept outside this runbook.
 
 1. A Cognito Lite User Pool in the deployment Region.
 2. A public app client without a client secret, configured for the pilot's
@@ -197,14 +192,35 @@ The current manual-token UI is adequate for a controlled pilot. A future
 stakeholder-facing login page requires OAuth authorization-code flow with PKCE,
 plus a stable HTTPS callback URL and corresponding deployment controls.
 
+### Verified authenticated pilot flow
+
+One pilot driver completed the following flow successfully through the private
+SSM tunnel:
+
+1. Sign in to Cognito with the user's exact Cognito **Username** and permanent
+   password, obtaining an access token.
+2. Paste that access token into the Streamlit pilot UI.
+3. Retrieve only that driver's current shipments.
+4. Retrieve feasible options for one selected shipment.
+5. Create a five-minute local hold for a selected option and cancel it before
+   confirmation, verifying the `ACTIVE` to `RELEASED` transition.
+6. Confirm a fresh hold, then repeat confirmation with the same UI-held
+   idempotency key. The first response created one replacement appointment with
+   `idempotent_replay: false`; the repeat returned that same appointment with
+   `idempotent_replay: true`.
+
+For administrator-created Cognito users, reset or set a permanent password
+before direct `USER_PASSWORD_AUTH` testing. If the user pool uses email as a
+sign-in identifier, verify the email for stakeholder use; use the exact Cognito
+Username for administrative CLI diagnostics to avoid alias ambiguity.
+
 ## Next steps
 
-1. Complete Cognito Lite configuration and create the approved pilot users.
-2. Add a controlled driver-enrollment/bootstrap procedure; do not hand-edit
-   `driver_identity_links` in an untracked manner.
-3. Configure application settings with the non-secret Cognito identifiers and
-   restart the API.
-4. Test one driver-owned API journey over the private SSM tunnel.
-5. Before a broader release, add telemetry, backups, restore testing, alerting,
+1. Repeat the authenticated pilot test for the second approved driver and
+   verify that each driver sees only their assigned shipments.
+2. Deploy the Streamlit delay-report control and verify a driver can record an
+   ETA change through the API.
+3. Exercise API error/retry behavior.
+4. Before a broader release, add telemetry, backups, restore testing, alerting,
    retention policy, a deployment rollback procedure, and approved secret
    management as required by Step 9.

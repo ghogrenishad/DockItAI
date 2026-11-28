@@ -163,6 +163,27 @@ def _render_driver_workspace(st, client: DockItApiClient) -> None:  # type: igno
     shipment_id = st.selectbox("Shipment", list(shipment_by_id))
     st.json(shipment_by_id[shipment_id])
 
+    with st.expander("Report a delay"):
+        delay_minutes = st.number_input(
+            "Additional delay in minutes",
+            min_value=1,
+            max_value=1_440,
+            value=15,
+            step=5,
+        )
+        reason_code = st.text_input("Reason code (optional)", max_chars=64)
+        if st.button("Report delay"):
+            delay_payload: dict[str, object] = {
+                "reported_delay_minutes": int(delay_minutes),
+            }
+            if reason_code.strip():
+                delay_payload["reason_code"] = reason_code.strip()
+            delay_response = client.report_delay(shipment_id, delay_payload)
+            st.success(
+                "Delay recorded. Updated ETA: "
+                f"{delay_response.get('declared_eta_at_utc', 'unavailable')}"
+            )
+
     if st.button("Find feasible options"):
         st.session_state["dockit_options"] = client.get_options(shipment_id)
     options_payload = st.session_state.get("dockit_options")
