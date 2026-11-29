@@ -89,6 +89,13 @@ inbound ports.
   clarification. The Streamlit UI retains rendered chat turns only in its
   Streamlit session, scoped by token hash and thread ID; the history helper does
   not store a bearer token or chat transcript in source-controlled configuration.
+- Chat admission resolves the authenticated driver's sole `IN_TRANSIT` trip at
+  the server boundary. No active trip returns a friendly message without calling
+  Redis or AgentCore. Every chat intent is bound to that server-owned shipment;
+  the active shipment ID and status are rendered from source data rather than
+  model prose.
+- AgentCore uses isolated sessions for intent extraction and response
+  composition. Redis remains the sole conversation-state store.
   Do not place a Redis password, cache endpoint, secret ARN, or Harness ARN in
   this runbook or source-controlled configuration.
 
