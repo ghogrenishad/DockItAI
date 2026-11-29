@@ -142,6 +142,22 @@ class SourceRepository:
         ).fetchall()
         return tuple(_record(row) for row in rows)
 
+    def get_driver_in_transit_shipment(self, driver_id: str) -> SourceRecord | None:
+        """Return a driver's sole active trip, or ``None`` when they have no active trip."""
+
+        rows = self._connection.execute(
+            _DRIVER_SHIPMENT_SUMMARY
+            + """
+            WHERE driver_id = ? AND current_status = 'IN_TRANSIT'
+            ORDER BY effective_eta_ts, shipment_id
+            LIMIT 2
+            """,
+            (driver_id,),
+        ).fetchall()
+        if len(rows) > 1:
+            raise SourceContractError("a driver has more than one IN_TRANSIT shipment")
+        return _record(rows[0]) if rows else None
+
     def get_driver_shipment_snapshot(
         self,
         driver_id: str,

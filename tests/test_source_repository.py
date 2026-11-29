@@ -74,6 +74,8 @@ def test_driver_shipment_queries_return_mapping_rows_and_enforce_ownership(tmp_p
         assert summaries[1]["effective_eta_ts"] == "2026-08-04T10:00:00+05:30"
         assert summaries[1]["appointment_id"] == "APT002"
         assert summaries[1]["slot_id"] == "SLOT002"
+        assert repository.get_driver_in_transit_shipment("DRV001") == summaries[1]
+        assert repository.get_driver_in_transit_shipment("DRV002") is None
         assert repository.get_driver_shipment_snapshot("DRV001", "SHP002") is not None
         assert repository.get_driver_shipment_snapshot("DRV001", "SHP003") is None
         with pytest.raises(sqlite3.OperationalError):

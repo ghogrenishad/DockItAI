@@ -23,7 +23,7 @@ from dockit.api.dependencies import (
     get_source_repository,
     require_driver_principal,
 )
-from dockit.db.source_repository import SourceRecord, SourceRepository
+from dockit.db.source_repository import SourceContractError, SourceRecord, SourceRepository
 from dockit.scheduler.feasibility import DeterministicFeasibility
 from dockit.scheduler.source_adapter import load_snapshot_with_rules
 from dockit.schemas.contracts import (
@@ -593,6 +593,21 @@ async def chat_message(
 ) -> ChatMessageResponse:
     """Send one message through the constrained conversation boundary."""
 
+    try:
+        active_trip = source_repository.get_driver_in_transit_shipment(principal.driver_id or "")
+    except SourceContractError as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "active trip data is unavailable",
+        ) from error
+    if active_trip is None:
+        return ChatMessageResponse(
+            thread_id=thread_id,
+            message="Grab a coffee and relax — you don't have any ongoing trips.",
+        )
+    active_shipment_id = active_trip.get("shipment_id")
+    if not isinstance(active_shipment_id, str) or not active_shipment_id:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "active trip data is unavailable")
     orchestrator = getattr(http_request.app.state, "conversation_orchestrator", None)
     if not isinstance(orchestrator, ConversationOrchestrator):
         raise HTTPException(
@@ -611,6 +626,7 @@ async def chat_message(
             operational if isinstance(operational, OperationalWorkflow) else None,
             booking if isinstance(booking, BookingWorkflow) else None,
         ),
+        bound_shipment_id=active_shipment_id,
     )
     awaiting = None
     if response.intent is not None and response.intent.action == ConversationAction.CONFIRM_HOLD:
