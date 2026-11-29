@@ -307,6 +307,9 @@ def test_bound_shipment_overrides_model_shipment_for_status() -> None:
     assert response.text == "Your active trip is in transit."
     assert len(tool.calls) == 1
     assert tool.calls[0][1].shipment_id == "SHP1006"
+    assert model.calls[0]["session_id"] != model.calls[1]["session_id"]
+    assert len(str(model.calls[0]["session_id"])) >= 33
+    assert len(str(model.calls[1]["session_id"])) >= 33
 
 
 def test_changed_bound_shipment_clears_pending_hold() -> None:
