@@ -87,10 +87,10 @@ inbound ports.
   host. Host-side and authenticated browser smoke tests verified the actual
   application AgentCore adapter, the `/api/v1/chat` route, and a multi-turn
   clarification. The Streamlit UI retains rendered chat turns only in its
-  browser session, scoped by token hash and thread ID; it does not store a
-  bearer token or chat transcript in source-controlled configuration. Do not
-  place a Redis password, cache endpoint, secret ARN, or Harness ARN in this
-  runbook or source-controlled configuration.
+  Streamlit session, scoped by token hash and thread ID; the history helper does
+  not store a bearer token or chat transcript in source-controlled configuration.
+  Do not place a Redis password, cache endpoint, secret ARN, or Harness ARN in
+  this runbook or source-controlled configuration.
 
 ## EC2 host preparation
 
