@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any
 from uuid import uuid4
 
@@ -13,6 +14,37 @@ import httpx
 
 class DockItApiError(RuntimeError):
     """Raised when the DockIt API returns a standard error response."""
+
+
+def _chat_history(
+    session_state: MutableMapping[str, object],
+    *,
+    access_token: str,
+    thread_id: str,
+) -> list[tuple[str, str]]:
+    """Return UI-only chat history scoped to one browser identity and thread."""
+
+    identity = sha256(f"{access_token}\0{thread_id}".encode()).hexdigest()
+    key = f"dockit_chat_history:{identity}"
+    stored = session_state.get(key)
+    if not isinstance(stored, list):
+        history: list[tuple[str, str]] = []
+        session_state[key] = history
+        return history
+
+    history = []
+    for entry in stored:
+        if (
+            not isinstance(entry, tuple)
+            or len(entry) != 2
+            or not isinstance(entry[0], str)
+            or not isinstance(entry[1], str)
+        ):
+            session_state[key] = history
+            return history
+        history.append((entry[0], entry[1]))
+    session_state[key] = history
+    return history
 
 
 @dataclass
@@ -223,11 +255,20 @@ def _render_driver_workspace(st, client: DockItApiClient) -> None:  # type: igno
         "Thread ID",
         value=st.session_state.setdefault("dockit_thread", str(uuid4())),
     )
+    history = _chat_history(
+        st.session_state,
+        access_token=client.access_token,
+        thread_id=thread_id,
+    )
+    for role, text in history:
+        st.chat_message(role).write(text)
     message = st.chat_input("Tell DockIt what happened")
     if message:
         response = client.send_message(thread_id, message)
+        assistant_message = str(response.get("message", "No response"))
+        history.extend((("user", message), ("assistant", assistant_message)))
         st.chat_message("user").write(message)
-        st.chat_message("assistant").write(response.get("message", "No response"))
+        st.chat_message("assistant").write(assistant_message)
 
 
 if __name__ == "__main__":

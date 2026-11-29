@@ -5,7 +5,34 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from dockit.ui.streamlit_app import DockItApiClient, DockItApiError
+from dockit.ui.streamlit_app import DockItApiClient, DockItApiError, _chat_history
+
+
+def test_chat_history_is_scoped_to_browser_identity_and_thread() -> None:
+    session_state: dict[str, object] = {}
+
+    history = _chat_history(
+        session_state,
+        access_token="first-access-token",
+        thread_id="thread-1",
+    )
+    history.extend((("user", "Hello"), ("assistant", "Hi")))
+
+    assert _chat_history(
+        session_state,
+        access_token="first-access-token",
+        thread_id="thread-1",
+    ) == [("user", "Hello"), ("assistant", "Hi")]
+    assert _chat_history(
+        session_state,
+        access_token="second-access-token",
+        thread_id="thread-1",
+    ) == []
+    assert _chat_history(
+        session_state,
+        access_token="first-access-token",
+        thread_id="thread-2",
+    ) == []
 
 
 def test_ui_client_uses_versioned_api_and_auth_headers() -> None:

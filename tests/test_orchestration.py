@@ -267,6 +267,27 @@ def test_schema_failure_never_reaches_a_tool() -> None:
     assert tool.calls == []
 
 
+def test_null_model_confirmation_is_safe_non_confirmation() -> None:
+    model = _Model(
+        '{"action":"unknown","shipment_id":null,"hold_id":null,'
+        '"declared_eta_at_utc":null,"delay_minutes":null,"reason_code":null,'
+        '"confirmation":null}'
+    )
+    orchestrator, _ = _orchestrator(model)
+    tool = _Tool({"status": "should_not_run"})
+
+    response = orchestrator.handle(
+        principal=_principal(),
+        thread_id="thread-null-confirmation",
+        message="What can you help me with?",
+        tools={ConversationAction.STATUS: tool},
+    )
+
+    assert response.degraded is False
+    assert "report a delay" in response.text
+    assert tool.calls == []
+
+
 def test_redis_state_uses_ttl_and_does_not_expose_identity_in_key() -> None:
     class FakeRedis:
         def __init__(self) -> None:
