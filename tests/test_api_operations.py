@@ -172,6 +172,24 @@ def test_chat_returns_service_unavailable_without_configured_runtime(application
     assert response.json()["code"] == "service_unavailable"
 
 
+def test_chat_without_in_transit_trip_returns_friendly_message(application) -> None:
+    with _authenticated_client(application) as client:
+        with sqlite3.connect(application.state.settings.source_database_path) as connection:
+            connection.execute(
+                "UPDATE shipments SET current_status = 'COMPLETED' WHERE driver_id = 'DRV006'"
+            )
+        response = client.post(
+            "/api/v1/chat/thread-no-trip/messages",
+            headers=_headers(),
+            json={"message": "What is my shipment ID?"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["message"] == (
+        "Grab a coffee and relax — you don't have any ongoing trips."
+    )
+
+
 def test_hold_revalidates_scheduler_policy_and_option_age(application) -> None:
     with _authenticated_client(application) as client:
         options = client.get("/api/v1/shipments/SHP1006/options", headers=_headers()).json()

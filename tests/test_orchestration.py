@@ -288,6 +288,60 @@ def test_null_model_confirmation_is_safe_non_confirmation() -> None:
     assert tool.calls == []
 
 
+def test_bound_shipment_overrides_model_shipment_for_status() -> None:
+    model = _Model(
+        '{"action":"status","shipment_id":"SHP-NOT-OWNED"}',
+        "Your active trip is in transit.",
+    )
+    orchestrator, _ = _orchestrator(model)
+    tool = _Tool({"status": "available", "shipment": {"shipment_id": "SHP1006"}})
+
+    response = orchestrator.handle(
+        principal=_principal(),
+        thread_id="thread-bound-shipment",
+        message="What is my shipment ID?",
+        tools={ConversationAction.STATUS: tool},
+        bound_shipment_id="SHP1006",
+    )
+
+    assert response.text == "Your active trip is in transit."
+    assert len(tool.calls) == 1
+    assert tool.calls[0][1].shipment_id == "SHP1006"
+
+
+def test_changed_bound_shipment_clears_pending_hold() -> None:
+    pending = ConversationIntent(
+        action=ConversationAction.CONFIRM_HOLD,
+        hold_id="HOLD-1",
+        confirmation=True,
+    )
+    store = _Store()
+    store.state = ConversationState(
+        tenant_id="setuhaul",
+        principal_subject="cognito-subject",
+        driver_id="DRV006",
+        thread_id="thread-bound-change",
+        shipment_id="SHP-OLD",
+        pending_hold_id="HOLD-1",
+        pending_intent=pending,
+        awaiting="confirmation",
+    )
+    model = _Model('{"action":"unknown"}')
+    orchestrator, _ = _orchestrator(model, store)
+
+    orchestrator.handle(
+        principal=_principal(),
+        thread_id="thread-bound-change",
+        message="What can you help me with?",
+        tools={},
+        bound_shipment_id="SHP1006",
+    )
+
+    assert store.state is not None
+    assert store.state.shipment_id == "SHP1006"
+    assert store.state.pending_hold_id is None
+
+
 def test_redis_state_uses_ttl_and_does_not_expose_identity_in_key() -> None:
     class FakeRedis:
         def __init__(self) -> None:
