@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal, Protocol
 from urllib.request import Request, urlopen
-from uuid import NAMESPACE_URL, uuid5
+from uuid import uuid4
 
 import redis
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
@@ -455,12 +455,12 @@ class ConversationOrchestrator:
                     self._store.save(state)
                 else:
                     state = self._state_update(state, shipment_id=bound_shipment_id)
-            session_id = self._session_id(state)
+            extraction_session_id = self._model_session_id()
             raw_intent = self._model.respond(
                 system_prompt=self.extraction_prompt,
                 user_message=message,
                 workflow_result={"mode": "extract_intent", "state": self._state_context(state)},
-                session_id=session_id,
+                session_id=extraction_session_id,
             )
             intent = self._parse_intent(raw_intent)
             intent = self._merge_intent(state.pending_intent, intent)
@@ -543,7 +543,7 @@ class ConversationOrchestrator:
                     system_prompt=self.composition_prompt,
                     user_message=message,
                     workflow_result=workflow_result,
-                    session_id=session_id,
+                    session_id=self._model_session_id(),
                 )
             except (ConversationUnavailable, redis.RedisError):
                 return ConversationReply(
@@ -666,11 +666,10 @@ class ConversationOrchestrator:
         return "The server processed the request. Please check its status before retrying."
 
     @staticmethod
-    def _session_id(state: ConversationState) -> str:
-        identity = ":".join(
-            (state.tenant_id, state.principal_subject, state.driver_id, state.thread_id)
-        )
-        return str(uuid5(NAMESPACE_URL, f"dockit-agentcore:{identity}"))
+    def _model_session_id() -> str:
+        """Isolate extraction and composition from the Harness's session history."""
+
+        return str(uuid4())
 
     @staticmethod
     def _explicit_confirmation(message: str) -> bool:
