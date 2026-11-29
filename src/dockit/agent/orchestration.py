@@ -538,6 +538,12 @@ class ConversationOrchestrator:
                 raise ConversationSchemaError("workflow result is not JSON serializable") from error
             next_state = self._state_after_result(state, intent, workflow_result)
             self._store.save(next_state)
+            if intent.action == ConversationAction.STATUS:
+                return ConversationReply(
+                    self._status_response(workflow_result),
+                    intent,
+                    workflow_result,
+                )
             try:
                 response = self._model.respond(
                     system_prompt=self.composition_prompt,
@@ -664,6 +670,18 @@ class ConversationOrchestrator:
         if isinstance(status, str) and status in {"rejected", "conflict", "expired"}:
             return "The server did not confirm this request. Please check its status."
         return "The server processed the request. Please check its status before retrying."
+
+    @staticmethod
+    def _status_response(workflow_result: Mapping[str, object]) -> str:
+        """Render the server-owned active-trip facts without model paraphrasing."""
+
+        shipment = workflow_result.get("shipment")
+        if isinstance(shipment, Mapping):
+            shipment_id = shipment.get("shipment_id")
+            current_status = shipment.get("current_status")
+            if isinstance(shipment_id, str) and isinstance(current_status, str):
+                return f"Your active shipment is {shipment_id}. It is currently {current_status}."
+        return "Your active trip is available in the driver workspace."
 
     @staticmethod
     def _model_session_id() -> str:

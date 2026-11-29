@@ -136,6 +136,9 @@ def test_multi_turn_clarification_merges_typed_entities_before_tool_execution() 
     assert tool.calls[0][1].delay_minutes == 45
     assert store.state is not None
     assert store.state.awaiting is None
+    assert len(model.calls) == 3
+    assert len({str(call["session_id"]) for call in model.calls}) == 3
+    assert all(len(str(call["session_id"])) >= 33 for call in model.calls)
 
 
 def test_prompt_injection_is_not_a_tool_request() -> None:
@@ -289,12 +292,14 @@ def test_null_model_confirmation_is_safe_non_confirmation() -> None:
 
 
 def test_bound_shipment_overrides_model_shipment_for_status() -> None:
-    model = _Model(
-        '{"action":"status","shipment_id":"SHP-NOT-OWNED"}',
-        "Your active trip is in transit.",
-    )
+    model = _Model('{"action":"status","shipment_id":"SHP-NOT-OWNED"}')
     orchestrator, _ = _orchestrator(model)
-    tool = _Tool({"status": "available", "shipment": {"shipment_id": "SHP1006"}})
+    tool = _Tool(
+        {
+            "status": "available",
+            "shipment": {"shipment_id": "SHP1006", "current_status": "IN_TRANSIT"},
+        }
+    )
 
     response = orchestrator.handle(
         principal=_principal(),
@@ -304,12 +309,10 @@ def test_bound_shipment_overrides_model_shipment_for_status() -> None:
         bound_shipment_id="SHP1006",
     )
 
-    assert response.text == "Your active trip is in transit."
     assert len(tool.calls) == 1
     assert tool.calls[0][1].shipment_id == "SHP1006"
-    assert model.calls[0]["session_id"] != model.calls[1]["session_id"]
-    assert len(str(model.calls[0]["session_id"])) >= 33
-    assert len(str(model.calls[1]["session_id"])) >= 33
+    assert response.text == "Your active shipment is SHP1006. It is currently IN_TRANSIT."
+    assert len(model.calls) == 1
 
 
 def test_changed_bound_shipment_clears_pending_hold() -> None:
