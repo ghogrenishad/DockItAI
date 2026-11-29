@@ -84,10 +84,13 @@ inbound ports.
 - The EC2 role can read only the Redis secret and invoke the named Harness and
   its managed runtime. It has no broad Bedrock or Secrets Manager permissions.
 - The cluster-aware Redis and Secrets Manager wiring is deployed on the pilot
-  host. A host-side smoke test verified the actual application AgentCore adapter
-  receives the expected streamed response; an authenticated `/api/v1/chat`
-  smoke test remains. Do not place a Redis password, cache endpoint, secret
-  ARN, or Harness ARN in this runbook or source-controlled configuration.
+  host. Host-side and authenticated browser smoke tests verified the actual
+  application AgentCore adapter, the `/api/v1/chat` route, and a multi-turn
+  clarification. The Streamlit UI retains rendered chat turns only in its
+  browser session, scoped by token hash and thread ID; it does not store a
+  bearer token or chat transcript in source-controlled configuration. Do not
+  place a Redis password, cache endpoint, secret ARN, or Harness ARN in this
+  runbook or source-controlled configuration.
 
 ## EC2 host preparation
 
@@ -267,8 +270,9 @@ Username for administrative CLI diagnostics to avoid alias ambiguity.
    verify that each driver sees only their assigned shipments.
 2. Exercise API error/retry behavior, including a deliberately expired access
    token and a request for a shipment the signed-in driver does not own.
-3. Verify the authenticated AgentCore/Valkey chat route and its safe Redis and
-   inference degradation behaviour.
+3. Exercise the authenticated chat route's safe Redis and inference degradation
+   behaviour; its normal greeting and clarification path has already passed a
+   browser smoke test.
 4. Select a notification destination and alert thresholds before enabling
    CloudWatch/SNS alert actions.
 5. Run and document an EBS restore drill, then add a tested deployment rollback
