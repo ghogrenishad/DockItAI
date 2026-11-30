@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
+import time
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -14,6 +17,36 @@ import httpx
 
 class DockItApiError(RuntimeError):
     """Raised when the DockIt API returns a standard error response."""
+
+
+def _access_token_from_user(user: object) -> str | None:
+    """Read Streamlit's server-side exposed Cognito access token without rendering it."""
+
+    if not getattr(user, "is_logged_in", False):
+        return None
+    tokens = getattr(user, "tokens", None)
+    if tokens is None:
+        return None
+    try:
+        token = tokens["access"]
+    except (KeyError, TypeError):
+        return None
+    return token if isinstance(token, str) and token else None
+
+
+def _access_token_is_expired(token: str, *, now: float | None = None) -> bool:
+    """Use the untrusted expiry only to end a UI session; the API verifies the JWT."""
+
+    try:
+        encoded_payload = token.split(".")[1]
+        padded_payload = encoded_payload + "=" * (-len(encoded_payload) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded_payload))
+        expires_at = payload["exp"]
+    except (IndexError, KeyError, TypeError, ValueError):
+        return True
+    if not isinstance(expires_at, int):
+        return True
+    return expires_at <= (time.time() if now is None else now)
 
 
 def _chat_history(
@@ -165,15 +198,24 @@ def run() -> None:
     st.title("DockIt AI")
     st.caption("Driver exception management through the DockIt API")
 
-    base_url = st.sidebar.text_input(
-        "API base URL",
-        value=os.getenv("DOCKIT_API_BASE_URL", "http://127.0.0.1:8000"),
-    )
-    access_token = st.sidebar.text_input("Cognito access token", type="password")
+    access_token = _access_token_from_user(st.user)
     if not access_token:
-        st.info("Enter a Cognito access token to use the pilot.")
+        st.write("Sign in with your approved SetuHaul pilot account to continue.")
+        if st.button("Sign in with SetuHaul", type="primary"):
+            st.login()
         return
 
+    if _access_token_is_expired(access_token):
+        st.warning("Your session has expired. Please sign in again.")
+        if st.button("Sign in again", type="primary"):
+            st.logout()
+        return
+
+    if st.sidebar.button("Sign out"):
+        st.logout()
+        return
+
+    base_url = os.getenv("DOCKIT_API_BASE_URL", "http://127.0.0.1:8000")
     client = DockItApiClient(base_url, access_token)
     try:
         _render_driver_workspace(st, client)

@@ -2,10 +2,43 @@
 
 from __future__ import annotations
 
+import base64
+import json
+
 import httpx
 import pytest
 
-from dockit.ui.streamlit_app import DockItApiClient, DockItApiError, _chat_history
+from dockit.ui.streamlit_app import (
+    DockItApiClient,
+    DockItApiError,
+    _access_token_from_user,
+    _access_token_is_expired,
+    _chat_history,
+)
+
+
+def _token_with_expiry(expiry: int) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": expiry}).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
+
+
+def test_streamlit_access_token_comes_only_from_an_authenticated_user() -> None:
+    class _User:
+        is_logged_in = True
+        tokens = {"access": "access-token"}
+
+    class _AnonymousUser:
+        is_logged_in = False
+        tokens = {"access": "access-token"}
+
+    assert _access_token_from_user(_User()) == "access-token"
+    assert _access_token_from_user(_AnonymousUser()) is None
+
+
+def test_expired_or_malformed_streamlit_access_token_is_rejected() -> None:
+    assert _access_token_is_expired(_token_with_expiry(99), now=100) is True
+    assert _access_token_is_expired(_token_with_expiry(101), now=100) is False
+    assert _access_token_is_expired("not-a-jwt", now=100) is True
 
 
 def test_chat_history_is_scoped_to_browser_identity_and_thread() -> None:
