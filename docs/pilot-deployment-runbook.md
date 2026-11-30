@@ -2,10 +2,10 @@
 
 **Status:** active pilot runbook — update this document as the deployment changes.
 
-This runbook deploys DockIt as a private, low-cost EC2 pilot. It is not a
-production high-availability design. The current deployment is accessed only
-through AWS Systems Manager (SSM); the API and Streamlit UI do not have public
-inbound ports.
+This runbook deploys DockIt as a small, externally accessible EC2 pilot. It is
+not a production high-availability design. Administrators use AWS Systems
+Manager (SSM); pilot drivers use the CloudFront HTTPS URL and sign in through
+Cognito. The FastAPI service is never directly public.
 
 ## Deployment shape
 
@@ -15,22 +15,34 @@ inbound ports.
 - One encrypted 20 GiB `gp3` EBS root volume. Do not attach EFS or FSx while
   SQLite remains the authoritative pilot store.
 - FastAPI runs as the `dockit-api` systemd service on `127.0.0.1:8000`.
-- Streamlit runs as the `dockit-ui` systemd service on `127.0.0.1:8501`.
-- SSM Session Manager supplies administrator shell access and browser port
-  forwarding. SSH and application ports remain closed in the security group.
+- Streamlit runs as the `dockit-ui` systemd service on `0.0.0.0:8501`, but its
+  security group permits that port only from the pilot Application Load
+  Balancer (ALB) security group.
+- CloudFront provides the public HTTPS URL. Its distribution reaches the ALB
+  over HTTP; the ALB is restricted to the AWS-managed CloudFront
+  origin-facing prefix list and forwards to the Streamlit target group.
+- Cognito Managed Login authenticates drivers using authorization code + PKCE.
+  The Streamlit server exchanges the code and supplies the access token only to
+  the private loopback API.
+- SSM Session Manager supplies administrator shell access and optional private
+  browser port forwarding. SSH remains closed in the security group.
 
 ## Cost and security guardrails
 
 - Keep the instance, EBS, Cognito, and any later services within the AWS Free
   Tier or approved credits. Check the AWS console for current eligibility
   before creating a resource.
-- Do not create an Application Load Balancer, NAT Gateway, Elastic IP, EFS,
-  FSx, managed Redis, or AgentCore resources for this phase.
+- This pilot deliberately uses CloudFront, an ALB, Secrets Manager, Cognito,
+  managed Redis, and AgentCore. They incur charges outside some free-tier
+  allowances; delete the distribution, ALB, cache, and AgentCore resources
+  when the pilot finishes. Do not add a NAT Gateway, Elastic IP, EFS, or FSx
+  without an explicit need and cost review.
 - Use an EC2 instance profile with `AmazonSSMManagedInstanceCore`. Prefer SSM
   over SSH and do not store AWS keys, JWTs, database copies, or personal email
   addresses in this repository.
-- Use Secrets Manager or a similarly approved secret store before adding any
-  non-pilot API key or credential.
+- Use Secrets Manager or a similarly approved secret store for every browser
+  OAuth client secret, cookie secret, API key, or credential. Do not place
+  them in a Git working tree, systemd unit, or terminal transcript.
 
 ## Backup and recovery
 
@@ -163,8 +175,10 @@ curl -fsS http://127.0.0.1:8000/api/v1
 ## Persistent services
 
 Create a non-login `dockit` system user, give it ownership of `/opt/dockit`,
-and run both services through systemd. The service units use restart-on-failure,
-loopback binds, and systemd filesystem hardening.
+and run both services through systemd. The service units use restart-on-failure
+and systemd filesystem hardening. Keep the API loopback-only. The Streamlit
+service may bind to all interfaces only when the instance security group allows
+port 8501 solely from the ALB security group.
 
 ```bash
 sudo systemctl daemon-reload
@@ -192,6 +206,55 @@ if __name__ == "__main__":
 
 Keep this change committed in the repository before future host updates.
 
+## Public HTTPS delivery
+
+The public delivery path is:
+
+```text
+Driver browser -- HTTPS --> CloudFront -- HTTP --> ALB -- HTTP:8501 --> Streamlit
+                                                     |
+                                                     +--> FastAPI on 127.0.0.1:8000
+```
+
+1. Create an internet-facing ALB in the instance VPC with a target group for
+   port `8501`. Use `/_stcore/health` as the health check path and register the
+   pilot instance.
+2. Allow inbound port `8501` on the instance only from the ALB security group.
+   Do not allow it from `0.0.0.0/0`.
+3. Allow inbound port `80` on the ALB only from the AWS-managed CloudFront
+   origin-facing prefix list. Do not open the ALB to arbitrary Internet
+   clients.
+4. Create a CloudFront distribution with the ALB as its custom origin, HTTPS
+   redirect for viewers, a no-cache policy for the Streamlit application, and
+   standard access logs in a private, lifecycle-managed S3 bucket.
+5. Use an origin request policy that forwards the viewer `Host` header, query
+   strings, and WebSocket-upgrade headers. Streamlit validates the browser
+   origin and will reject WebSocket sessions if CloudFront substitutes the ALB
+   hostname.
+6. Keep the returned `cloudfront.net` hostname as deployment configuration,
+   not source code. A custom domain requires a separate ACM certificate in
+   `us-east-1` and a DNS change.
+
+The CloudFront default hostname terminates browser TLS. The pilot ALB origin
+uses HTTP because a default CloudFront hostname cannot be covered by an ALB
+certificate. This is acceptable only for a short pilot with the ALB restricted
+to CloudFront as above; use HTTPS on the ALB before a broader release.
+
+### Public-delivery checks
+
+```bash
+sudo systemctl status dockit-api dockit-ui --no-pager
+curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:8000/readyz
+curl -fsS http://127.0.0.1:8501/_stcore/health
+```
+
+From a normal browser, open the CloudFront HTTPS hostname. It must render the
+DockIt sign-in page without exposing an access-token text field. A blank page
+or browser WebSocket `403` normally means the CloudFront origin request policy
+is not forwarding the viewer host or the Streamlit CORS origin configuration is
+wrong.
+
 ## Private browser access
 
 Install the Session Manager plugin on the administrator workstation. A
@@ -211,15 +274,16 @@ aws ssm start-session \
 Keep that terminal open and browse to `http://127.0.0.1:8501`. This does not
 need an inbound security-group rule.
 
-## Pilot identity checkpoint
+## Pilot identity and browser sign-in
 
-The current Streamlit UI accepts a manually supplied Cognito access token. The
-following pilot prerequisites are complete for two approved drivers. Cognito
-identifiers remain deployment configuration and are kept outside this runbook.
+Pilot driver identity remains the server-side chain below. Cognito identifiers,
+client secrets, cookie secrets, and individual email addresses are deployment
+configuration and are kept outside this runbook.
 
 1. A Cognito Lite User Pool in the deployment Region.
-2. A public app client without a client secret, configured for the pilot's
-   selected authentication flow.
+2. A confidential Cognito web app client with authorization-code OAuth,
+   PKCE, `openid`, `email`, and `profile` scopes, the exact public
+   `/oauth2callback` redirect URI, and the public logout URI.
 3. A `drivers` Cognito group and approved pilot users.
 4. A consented, real pilot email mapped to each selected source driver in the
    pilot database.
@@ -241,29 +305,33 @@ It prints only the linked driver ID. Do not use direct `INSERT` statements for
 Do not use test-only `.test` addresses for a stakeholder who must receive an
 invitation or complete email-based account recovery. Do not record email
 addresses, access tokens, user-pool IDs, client IDs, instance IDs, account
-numbers, or database contents in this runbook.
+numbers, secret ARNs, or database contents in this runbook.
 
-The current manual-token UI is adequate for a controlled pilot. A future
-stakeholder-facing login page requires OAuth authorization-code flow with PKCE,
-plus a stable HTTPS callback URL and corresponding deployment controls.
+The Streamlit OAuth settings are rendered on the host from a Secrets Manager
+secret readable only by the EC2 instance role. The generated
+`.streamlit/secrets.toml` must be owned by `dockit`, mode `0600`, ignored by
+Git, and never copied to a workstation. Streamlit's identity cookie is used
+only at the UI boundary. The API independently validates the Cognito access
+token and performs driver-to-shipment ownership checks on every request.
 
 ### Verified authenticated pilot flow
 
-One pilot driver completed the following flow successfully through the private
-SSM tunnel:
+One pilot driver completed the following API and UI flow. The public delivery
+path was additionally verified through the Cognito Managed Login page; repeat
+the complete browser sign-in after any Cognito, CloudFront, or Streamlit
+configuration change:
 
-1. Sign in to Cognito with the user's exact Cognito **Username** and permanent
-   password, obtaining an access token.
-2. Paste that access token into the Streamlit pilot UI.
-3. Retrieve only that driver's current shipments.
-4. Retrieve feasible options for one selected shipment.
+1. Open the CloudFront HTTPS URL and choose **Sign in with SetuHaul**.
+2. Complete Cognito Managed Login with the user's own permanent password.
+3. Retrieve only that driver's current shipment.
+4. Use the **Find feasible slots** card for that shipment.
 5. Create a five-minute local hold for a selected option and cancel it before
    confirmation, verifying the `ACTIVE` to `RELEASED` transition.
 6. Confirm a fresh hold, then repeat confirmation with the same UI-held
    idempotency key. The first response created one replacement appointment with
    `idempotent_replay: false`; the repeat returned that same appointment with
    `idempotent_replay: true`.
-7. Report one controlled delay through the Streamlit UI and verify the API
+7. Use the **Report a delay** card through the Streamlit UI and verify the API
    returns the driver's updated declared ETA.
 
 For administrator-created Cognito users, reset or set a permanent password
@@ -273,14 +341,17 @@ Username for administrative CLI diagnostics to avoid alias ambiguity.
 
 ## Next steps
 
-1. Repeat the authenticated pilot test for the second approved driver and
-   verify that each driver sees only their assigned shipments.
-2. Exercise API error/retry behavior, including a deliberately expired access
-   token and a request for a shipment the signed-in driver does not own.
-3. Exercise the authenticated chat route's safe Redis and inference degradation
-   behaviour; its normal greeting and clarification path has already passed a
-   browser smoke test.
+1. Complete a public browser sign-in as each approved driver and verify that
+   each sees only their own current `IN_TRANSIT` shipment.
+2. Exercise the guided conversation policy: current-shipment details, report a
+   delay, find feasible slots, release/confirm a hold, no-active-trip message,
+   and an unrelated-question refusal. Raw delay or rescheduling prose should
+   redirect the driver to a card rather than cause an automatic operational
+   action.
+3. Exercise API error/retry behaviour, including a deliberately expired login
+   session and a request for a shipment the signed-in driver does not own.
 4. Select a notification destination and alert thresholds before enabling
    CloudWatch/SNS alert actions.
 5. Run and document an EBS restore drill, then add a tested deployment rollback
-   procedure and approved secret management before a broader release.
+   procedure, an HTTPS ALB origin, and approved secret management before a
+   broader release.
