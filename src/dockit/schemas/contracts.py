@@ -278,6 +278,12 @@ class ShipmentSnapshotResponse(ContractModel):
     queue_position: int | None = Field(default=None, ge=0)
 
 
+class CurrentShipmentResponse(ContractModel):
+    """The authenticated driver's one active trip, when one exists."""
+
+    shipment: ShipmentSnapshotResponse | None = None
+
+
 class DockOption(ContractModel):
     """A deterministic, non-binding option returned by the option-search API."""
 

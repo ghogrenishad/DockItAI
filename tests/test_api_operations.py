@@ -160,16 +160,52 @@ def test_options_delay_proposal_hold_confirm_and_cancel_contracts(application) -
     assert cancelled_replay.json()["status"] == "RELEASED"
 
 
-def test_chat_returns_service_unavailable_without_configured_runtime(application) -> None:
+def test_chat_returns_current_trip_details_without_configured_runtime(application) -> None:
     with _authenticated_client(application) as client:
         response = client.post(
             "/api/v1/chat/thread-1/messages",
             headers=_headers(),
-            json={"message": "show my status"},
+            json={"message": "What is my current shipment and ETA?"},
         )
 
-    assert response.status_code == 503
-    assert response.json()["code"] == "service_unavailable"
+    assert response.status_code == 200
+    assert "SHP1006" in response.json()["message"]
+    assert "Current ETA" in response.json()["message"]
+
+
+def test_chat_redirects_operational_and_out_of_scope_free_text(application) -> None:
+    with _authenticated_client(application) as client:
+        reschedule = client.post(
+            "/api/v1/chat/thread-reschedule/messages",
+            headers=_headers(),
+            json={"message": "Reschedule my appointment to 6.30 pm"},
+        )
+        out_of_scope = client.post(
+            "/api/v1/chat/thread-trivia/messages",
+            headers=_headers(),
+            json={"message": "What is the capital of India?"},
+        )
+
+    assert reschedule.status_code == 200
+    assert "Find feasible slots" in reschedule.json()["message"]
+    assert out_of_scope.status_code == 200
+    assert "current shipment details" in out_of_scope.json()["message"]
+
+
+def test_current_trip_endpoint_and_reschedule_actions_require_active_shipment(application) -> None:
+    with _authenticated_client(application) as client:
+        current = client.get("/api/v1/shipments/current", headers=_headers())
+        non_active_options = client.get("/api/v1/shipments/SHP1021/options", headers=_headers())
+        non_active_delay = client.post(
+            "/api/v1/shipments/SHP1021/delays",
+            headers=_headers(),
+            json={"reported_delay_minutes": 30},
+        )
+
+    assert current.status_code == 200
+    assert current.json()["shipment"]["shipment_id"] == "SHP1006"
+    assert non_active_options.status_code == 404
+    assert non_active_delay.status_code == 404
 
 
 def test_chat_without_in_transit_trip_returns_friendly_message(application) -> None:
@@ -226,6 +262,7 @@ def test_openapi_lists_versioned_operational_and_chat_routes(application) -> Non
 
     paths = schema["paths"]
     assert "/api/v1/shipments" in paths
+    assert "/api/v1/shipments/current" in paths
     assert "/api/v1/shipments/{shipment_id}/options" in paths
     assert "/api/v1/holds/{hold_id}/confirm" in paths
     assert "/api/v1/chat/{thread_id}/messages" in paths

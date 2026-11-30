@@ -53,6 +53,25 @@ def test_ui_client_uses_versioned_api_and_auth_headers() -> None:
         client.close()
 
 
+def test_ui_client_reads_the_server_selected_current_shipment() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"shipment": {"shipment_id": "SHP1006"}})
+
+    client = DockItApiClient(
+        "https://api.example",
+        "access-token",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    try:
+        assert client.get_current_shipment() == {"shipment": {"shipment_id": "SHP1006"}}
+        assert seen[0].url.path == "/api/v1/shipments/current"
+    finally:
+        client.close()
+
+
 def test_ui_client_surfaces_standard_api_errors() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         del request
