@@ -69,6 +69,9 @@ class DockItApiClient:
             params["cursor"] = cursor
         return self._request("GET", "/shipments", params=params)
 
+    def get_current_shipment(self) -> dict[str, object]:
+        return self._request("GET", "/shipments/current")
+
     def get_options(self, shipment_id: str) -> dict[str, object]:
         return self._request("GET", f"/shipments/{shipment_id}/options")
 
@@ -181,94 +184,167 @@ def run() -> None:
 
 
 def _render_driver_workspace(st, client: DockItApiClient) -> None:  # type: ignore[no-untyped-def]
-    shipments_payload = client.list_shipments()
-    shipments = shipments_payload.get("items", [])
-    if not isinstance(shipments, list) or not shipments:
-        st.warning("No assigned shipments were returned.")
+    current_payload = client.get_current_shipment()
+    shipment = current_payload.get("shipment")
+    if not isinstance(shipment, dict):
+        st.info("Grab a coffee and relax — you don't have any ongoing trips.")
         return
 
-    shipment_by_id = {
-        str(item["shipment_id"]): item
-        for item in shipments
-        if isinstance(item, dict) and "shipment_id" in item
-    }
-    shipment_id = st.selectbox("Shipment", list(shipment_by_id))
-    st.json(shipment_by_id[shipment_id])
-
-    with st.expander("Report a delay"):
-        delay_minutes = st.number_input(
-            "Additional delay in minutes",
-            min_value=1,
-            max_value=1_440,
-            value=15,
-            step=5,
-        )
-        reason_code = st.text_input("Reason code (optional)", max_chars=64)
-        if st.button("Report delay"):
-            delay_payload: dict[str, object] = {
-                "reported_delay_minutes": int(delay_minutes),
-            }
-            if reason_code.strip():
-                delay_payload["reason_code"] = reason_code.strip()
-            delay_response = client.report_delay(shipment_id, delay_payload)
-            st.success(
-                "Delay recorded. Updated ETA: "
-                f"{delay_response.get('declared_eta_at_utc', 'unavailable')}"
-            )
-
-    if st.button("Find feasible options"):
-        st.session_state["dockit_options"] = client.get_options(shipment_id)
-    options_payload = st.session_state.get("dockit_options")
-    if isinstance(options_payload, dict):
-        options = options_payload.get("options", [])
-        if isinstance(options, list) and options:
-            st.subheader("Options")
-            st.dataframe(options, use_container_width=True)
-            slot_ids = [str(option["slot_id"]) for option in options if isinstance(option, dict)]
-            if slot_ids:
-                slot_id = st.selectbox("Slot to hold", slot_ids)
-                if st.button("Create five-minute hold"):
-                    st.session_state["dockit_hold"] = client.create_hold(
-                        shipment_id,
-                        slot_id,
-                        str(options_payload["observed_at_utc"]),
-                    )
-
-    hold = st.session_state.get("dockit_hold")
-    if isinstance(hold, dict):
-        st.info(f"Hold {hold.get('hold_id')} expires at {hold.get('expires_at_utc')}.")
-        confirm_col, cancel_col = st.columns(2)
-        if confirm_col.button("Confirm hold"):
-            hold_id = str(hold["hold_id"])
-            key_name = f"dockit_confirm_key:{hold_id}"
-            idempotency_key = st.session_state.setdefault(key_name, f"ui-{uuid4().hex}")
-            st.session_state["dockit_booking"] = client.confirm_hold(hold_id, idempotency_key)
-        if cancel_col.button("Cancel hold"):
-            st.session_state["dockit_booking"] = client.cancel_hold(str(hold["hold_id"]))
-
-    booking = st.session_state.get("dockit_booking")
-    if isinstance(booking, dict):
-        st.success(f"Server response: {booking}")
+    shipment_id = str(shipment["shipment_id"])
+    current_eta = shipment.get("effective_eta_at_utc") or "unavailable"
+    st.subheader("Current shipment")
+    shipment_col, eta_col = st.columns(2)
+    shipment_col.metric("Shipment", shipment_id)
+    eta_col.metric("Current ETA", str(current_eta))
 
     st.subheader("Conversation")
-    thread_id = st.text_input(
-        "Thread ID",
-        value=st.session_state.setdefault("dockit_thread", str(uuid4())),
-    )
+    thread_id = st.session_state.setdefault("dockit_thread", str(uuid4()))
     history = _chat_history(
         st.session_state,
         access_token=client.access_token,
-        thread_id=thread_id,
+        thread_id=str(thread_id),
     )
     for role, text in history:
         st.chat_message(role).write(text)
-    message = st.chat_input("Tell DockIt what happened")
+
+    _render_action_cards(st, client, shipment_id, history)
+
+    message = st.chat_input("Ask about your current shipment")
     if message:
-        response = client.send_message(thread_id, message)
+        response = client.send_message(str(thread_id), message)
         assistant_message = str(response.get("message", "No response"))
         history.extend((("user", message), ("assistant", assistant_message)))
         st.chat_message("user").write(message)
         st.chat_message("assistant").write(assistant_message)
+
+
+def _pilot_state_key(access_token: str, name: str) -> str:
+    """Scope guided-action UI state to one authenticated browser session."""
+
+    return f"dockit_pilot:{name}:{sha256(access_token.encode()).hexdigest()}"
+
+
+def _append_exchange(st, history: list[tuple[str, str]], user: str, assistant: str) -> None:  # type: ignore[no-untyped-def]
+    history.extend((("user", user), ("assistant", assistant)))
+    st.chat_message("user").write(user)
+    st.chat_message("assistant").write(assistant)
+
+
+def _render_action_cards(  # type: ignore[no-untyped-def]
+    st,
+    client: DockItApiClient,
+    shipment_id: str,
+    history: list[tuple[str, str]],
+) -> None:
+    """Render typed pilot actions; the API, not free text, owns operational intent."""
+
+    state_key = _pilot_state_key(client.access_token, "action")
+    options_key = _pilot_state_key(client.access_token, "options")
+    hold_key = _pilot_state_key(client.access_token, "hold")
+    booking_key = _pilot_state_key(client.access_token, "booking")
+
+    delay_col, slots_col = st.columns(2)
+    with delay_col:
+        with st.container(border=True):
+            st.markdown("#### Report a delay")
+            st.caption("Record a delay for your current shipment.")
+            if st.button("Report a delay", key=f"delay:{shipment_id}"):
+                st.session_state[state_key] = "delay"
+    with slots_col:
+        with st.container(border=True):
+            st.markdown("#### Find feasible slots")
+            st.caption("See valid replacement slots, then explicitly confirm a booking.")
+            if st.button("Find feasible slots", key=f"slots:{shipment_id}"):
+                st.session_state[state_key] = "slots"
+                st.session_state[options_key] = client.get_options(shipment_id)
+
+    if st.session_state.get(state_key) == "delay":
+        with st.form(f"delay-form:{shipment_id}"):
+            delay_minutes = st.number_input(
+                "Additional delay in minutes",
+                min_value=1,
+                max_value=1_440,
+                value=15,
+                step=5,
+            )
+            reason_code = st.text_input("Reason code (optional)", max_chars=64)
+            submitted = st.form_submit_button("Record delay")
+        if submitted:
+            payload: dict[str, object] = {"reported_delay_minutes": int(delay_minutes)}
+            if reason_code.strip():
+                payload["reason_code"] = reason_code.strip()
+            response = client.report_delay(shipment_id, payload)
+            st.session_state.pop(state_key, None)
+            st.session_state.pop(options_key, None)
+            st.session_state.pop(hold_key, None)
+            _append_exchange(
+                st,
+                history,
+                f"Report a {int(delay_minutes)} minute delay.",
+                "Delay recorded. Updated ETA: "
+                f"{response.get('declared_eta_at_utc', 'unavailable')}",
+            )
+
+    options_payload = st.session_state.get(options_key)
+    hold = st.session_state.get(hold_key)
+    if isinstance(options_payload, dict):
+        options = options_payload.get("options")
+        observed_at = options_payload.get("observed_at_utc")
+        if not isinstance(options, list) or not options:
+            st.info("No feasible slots are available right now.")
+        elif not isinstance(observed_at, str):
+            st.error("Slot options are missing their observation time. Please search again.")
+        else:
+            st.markdown("#### Feasible slots")
+            for option in options:
+                if not isinstance(option, dict):
+                    continue
+                slot_id = option.get("slot_id")
+                starts_at = option.get("slot_start_at_utc")
+                if not isinstance(slot_id, str) or not isinstance(starts_at, str):
+                    continue
+                with st.container(border=True):
+                    st.write(f"{slot_id} — {starts_at}")
+                    if option.get("requires_operations_approval") is True:
+                        st.caption("This option requires operations approval.")
+                    if st.button(
+                        "Hold this slot for five minutes",
+                        key=f"hold:{slot_id}",
+                        disabled=isinstance(hold, dict)
+                        or option.get("requires_operations_approval") is True,
+                    ):
+                        st.session_state[hold_key] = client.create_hold(
+                            shipment_id,
+                            slot_id,
+                            observed_at,
+                        )
+
+    hold = st.session_state.get(hold_key)
+    if isinstance(hold, dict):
+        hold_id = hold.get("hold_id")
+        slot_id = hold.get("slot_id")
+        expires_at = hold.get("expires_at_utc")
+        if isinstance(hold_id, str) and isinstance(slot_id, str):
+            st.warning(f"{slot_id} is held until {expires_at}. Do you want to book it?")
+            confirm_col, cancel_col = st.columns(2)
+            if confirm_col.button("Confirm booking", key=f"confirm:{hold_id}"):
+                key_name = _pilot_state_key(client.access_token, f"confirm:{hold_id}")
+                idempotency_key = st.session_state.setdefault(key_name, f"ui-{uuid4().hex}")
+                st.session_state[booking_key] = client.confirm_hold(hold_id, str(idempotency_key))
+                st.session_state.pop(hold_key, None)
+                st.session_state.pop(options_key, None)
+            if cancel_col.button("Release hold", key=f"release:{hold_id}"):
+                st.session_state[booking_key] = client.cancel_hold(hold_id)
+                st.session_state.pop(hold_key, None)
+                st.session_state.pop(options_key, None)
+
+    booking = st.session_state.get(booking_key)
+    if isinstance(booking, dict):
+        status = booking.get("status")
+        if status == "RELEASED":
+            st.info("The slot hold was released.")
+        else:
+            st.success(f"Appointment confirmed for slot {booking.get('slot_id', 'unavailable')}.")
 
 
 if __name__ == "__main__":

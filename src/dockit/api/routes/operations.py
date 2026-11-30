@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from dockit.agent.orchestration import (
     ConversationAction,
     ConversationIntent,
-    ConversationOrchestrator,
     ConversationState,
     TypedWorkflowTool,
 )
@@ -30,6 +30,7 @@ from dockit.schemas.contracts import (
     BookingResponse,
     ChatMessageRequest,
     ChatMessageResponse,
+    CurrentShipmentResponse,
     DelayReportRequest,
     DelayReportResponse,
     DockOption,
@@ -86,6 +87,34 @@ def _owned_snapshot(
     except (KeyError, TypeError) as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "shipment was not found") from error
     return row
+
+
+def _current_active_trip(
+    repository: SourceRepository,
+    principal: Principal,
+) -> SourceRecord | None:
+    """Return the driver's sole in-transit trip, without trusting a client shipment ID."""
+
+    try:
+        return repository.get_driver_in_transit_shipment(principal.driver_id or "")
+    except SourceContractError as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "active trip data is unavailable",
+        ) from error
+
+
+def _require_current_active_trip(
+    repository: SourceRepository,
+    principal: Principal,
+    shipment_id: str,
+) -> SourceRecord:
+    """Require the requested shipment to be the driver's current in-transit trip."""
+
+    trip = _current_active_trip(repository, principal)
+    if trip is None or trip.get("shipment_id") != shipment_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "shipment was not found")
+    return trip
 
 
 def _snapshot_response(row: SourceRecord) -> ShipmentSnapshotResponse:
@@ -163,6 +192,17 @@ async def list_shipments(
     )
 
 
+@router.get("/shipments/current", response_model=CurrentShipmentResponse)
+async def get_current_shipment(
+    principal: PrincipalDependency,
+    repository: SourceDependency,
+) -> CurrentShipmentResponse:
+    """Return the authenticated driver's one in-transit shipment, if present."""
+
+    trip = _current_active_trip(repository, principal)
+    return CurrentShipmentResponse(shipment=_snapshot_response(trip) if trip is not None else None)
+
+
 @router.get("/shipments/{shipment_id}", response_model=ShipmentSnapshotResponse)
 async def get_shipment(
     shipment_id: str,
@@ -181,7 +221,7 @@ def _get_options_response(
 ) -> OptionsResponse:
     """Evaluate deterministic feasible options without creating a reservation."""
 
-    row = _owned_snapshot(repository, principal, shipment_id)
+    row = _require_current_active_trip(repository, principal, shipment_id)
     facility_id = str(row["destination_facility_id"])
     observed_at = _timestamp_now()
     try:
@@ -255,7 +295,7 @@ async def report_delay(
 ) -> DelayReportResponse:
     """Record a driver delay through the transactional workflow service."""
 
-    row = _owned_snapshot(repository, principal, shipment_id)
+    row = _require_current_active_trip(repository, principal, shipment_id)
     declared_eta = request.declared_eta_at_utc
     if declared_eta is None:
         current_eta = row["effective_eta_ts"]
@@ -300,7 +340,7 @@ async def create_proposal(
 ) -> ProposalResponse:
     """Persist a non-booking proposal for a driver-owned shipment."""
 
-    row = _owned_snapshot(repository, principal, shipment_id)
+    row = _require_current_active_trip(repository, principal, shipment_id)
     _slot_is_in_facility(repository, str(row["destination_facility_id"]), request.slot_id)
     try:
         proposal_id = workflow.create_proposal(
@@ -333,7 +373,7 @@ async def create_hold(
 ) -> HoldResponse:
     """Create a five-minute local hold after checking the driver-owned facility."""
 
-    row = _owned_snapshot(repository, principal, shipment_id)
+    row = _require_current_active_trip(repository, principal, shipment_id)
     _slot_is_in_facility(repository, str(row["destination_facility_id"]), request.slot_id)
     now = _timestamp_now()
     if request.options_observed_at_utc > now + timedelta(seconds=5):
@@ -583,57 +623,57 @@ def _conversation_tools(
     }
 
 
+def _current_trip_details_message(snapshot: ShipmentSnapshotResponse) -> str:
+    """Render only the active driver's current shipment identity and effective ETA."""
+
+    eta = snapshot.effective_eta_at_utc
+    eta_text = eta.isoformat() if eta is not None else "not available"
+    return f"Your current shipment is {snapshot.shipment_id}. Current ETA: {eta_text}."
+
+
+def _guided_chat_message(message: str, snapshot: ShipmentSnapshotResponse) -> str:
+    """Keep free-text chat within the pilot's read-only current-trip scope."""
+
+    normalised = " ".join(re.findall(r"[a-z0-9]+", message.lower()))
+    detail_phrases = (
+        "current shipment",
+        "current trip",
+        "shipment details",
+        "shipment id",
+        "current eta",
+        "my eta",
+        "my shipment",
+        "my trip",
+    )
+    if any(phrase in normalised for phrase in detail_phrases):
+        return _current_trip_details_message(snapshot)
+    if any(word in normalised for word in ("delay", "late", "breakdown", "traffic")):
+        return "Use the Report a delay card to record a delay for your current shipment."
+    if any(word in normalised for word in ("reschedule", "slot", "appointment", "feasible")):
+        return "Use the Find feasible slots card to choose a new slot for your current shipment."
+    return (
+        "I can provide your current shipment details. Use Report a delay or Find feasible slots "
+        "for the actions available in this pilot."
+    )
+
+
 @router.post("/chat/{thread_id}/messages", response_model=ChatMessageResponse)
 async def chat_message(
     thread_id: str,
     request: ChatMessageRequest,
     principal: PrincipalDependency,
     source_repository: SourceDependency,
-    http_request: Request,
 ) -> ChatMessageResponse:
-    """Send one message through the constrained conversation boundary."""
+    """Answer only current-trip questions; operational actions use guided UI cards."""
 
-    try:
-        active_trip = source_repository.get_driver_in_transit_shipment(principal.driver_id or "")
-    except SourceContractError as error:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "active trip data is unavailable",
-        ) from error
+    active_trip = _current_active_trip(source_repository, principal)
     if active_trip is None:
         return ChatMessageResponse(
             thread_id=thread_id,
             message="Grab a coffee and relax — you don't have any ongoing trips.",
         )
-    active_shipment_id = active_trip.get("shipment_id")
-    if not isinstance(active_shipment_id, str) or not active_shipment_id:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "active trip data is unavailable")
-    orchestrator = getattr(http_request.app.state, "conversation_orchestrator", None)
-    if not isinstance(orchestrator, ConversationOrchestrator):
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "conversation service is unavailable",
-        )
-    operational = getattr(http_request.app.state, "operational_workflow", None)
-    booking = getattr(http_request.app.state, "booking_workflow", None)
-    response = orchestrator.handle(
-        principal=principal,
-        thread_id=thread_id,
-        message=request.message,
-        tools=_conversation_tools(
-            http_request,
-            source_repository,
-            operational if isinstance(operational, OperationalWorkflow) else None,
-            booking if isinstance(booking, BookingWorkflow) else None,
-        ),
-        bound_shipment_id=active_shipment_id,
-    )
-    awaiting = None
-    if response.intent is not None and response.intent.action == ConversationAction.CONFIRM_HOLD:
-        awaiting = "confirmation"
+    snapshot = _snapshot_response(active_trip)
     return ChatMessageResponse(
         thread_id=thread_id,
-        message=response.text,
-        degraded=response.degraded,
-        awaiting=awaiting,
+        message=_guided_chat_message(request.message, snapshot),
     )
